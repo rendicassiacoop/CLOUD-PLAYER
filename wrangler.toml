@@ -1,0 +1,7 @@
+name = "icms-api"            # samakan dengan nama Worker Anda di Cloudflare
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Isi dengan alamat situs Pages Anda, tanpa garis miring di akhir.
+ALLOWED_ORIGIN = "https://ISI-ALAMAT-PAGES-ANDA.pages.dev"
