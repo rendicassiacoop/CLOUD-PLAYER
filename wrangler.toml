@@ -1,5 +1,5 @@
 name = "icms-api"            # samakan dengan nama Worker Anda di Cloudflare
-main = "src/index.js"
+main = "index.js"
 compatibility_date = "2026-12-01"
 
 [vars]
