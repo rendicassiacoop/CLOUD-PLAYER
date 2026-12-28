@@ -1,0 +1,11 @@
+name = "icms"                      # nama proyek di Cloudflare (boleh diganti)
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./public"             # folder berisi halaman ICMS
+binding = "ASSETS"
+run_worker_first = ["/api/*"]      # hanya alamat /api/* yang diproses kode Worker
+
+[observability]
+enabled = true
