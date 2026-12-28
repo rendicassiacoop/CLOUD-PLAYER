@@ -1,4 +1,4 @@
-name = "icms"                      # nama proyek di Cloudflare (boleh diganti)
+name = "claud-player"                      # nama proyek di Cloudflare (boleh diganti)
 main = "src/index.js"
 compatibility_date = "2026-12-01"
 
