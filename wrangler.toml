@@ -9,3 +9,7 @@ run_worker_first = ["/api/*"]      # hanya alamat /api/* yang diproses kode Work
 
 [observability]
 enabled = true
+[[d1_databases]]
+binding = "DB"
+database_name = "icms-db"
+database_id = "fae1cf2f-1f9d-4109-b6e9-cc2c7d4d3eaa"
