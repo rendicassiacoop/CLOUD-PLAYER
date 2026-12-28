@@ -91,7 +91,10 @@ async function gs(env, path) {
 }
 
 async function testConnection(env, body) {
-  const id = String(body.spreadsheetId || "").trim();
+  // Boleh menempel ID saja, atau seluruh alamat (URL) spreadsheet.
+  const raw = String(body.spreadsheetId || "").trim();
+  const found = raw.match(/\/d\/([A-Za-z0-9_-]+)/);
+  const id = found ? found[1] : raw;
   const tab = String(body.tab || "").trim();
   if (!/^[A-Za-z0-9_-]{20,}$/.test(id))
     throw new ApiError(400, "Spreadsheet ID tidak valid. Isi hanya bagian di antara /d/ dan /edit pada URL.");
