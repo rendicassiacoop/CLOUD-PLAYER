@@ -102,6 +102,7 @@ main.bgd{background:linear-gradient(rgba(18,9,4,.5),rgba(18,9,4,.66)),var(--dimg
 <button class="ib menu" id="mb" aria-label="Buka menu">☰</button>
 <div class="hl"><div class="crumb" id="crumb"></div><h1 id="title"></h1></div>
 <label class="search" style="margin:0"><span aria-hidden="true">⌕</span><input id="gs" placeholder="Cari departemen atau modul" aria-label="Pencarian"></label>
+<span id="sv" class="sub" style="white-space:nowrap"></span>
 <button class="ib" id="bell" aria-label="Notifikasi">🔔</button>
 <div class="av" title="Profil">SA</div>
 </header>
@@ -121,6 +122,7 @@ var MODS={
 "hse":["HSE (Health, Safety & Environment)","#b23a2e",["Inspeksi K3","Insiden & Kecelakaan Kerja","Audit Lingkungan","Pelatihan K3","HSE Reports"],["Insiden Tercatat","Hari Tanpa Kecelakaan","Inspeksi Selesai","Temuan Terbuka"],["Insiden bulanan","Inspeksi per area","Tindak lanjut temuan"]],
 "estate":["Estate","#3f7a5a",["Data Lahan","Panen","Pemeliharaan Tanaman","Petani Mitra","Estate Reports"],["Total Luas Lahan","Total Hasil Panen","Jumlah Petani Mitra","Jumlah Lahan"],["Panen bulanan","Hasil panen per lahan","Luas lahan per wilayah"]]
 };
+var BASE=JSON.parse(JSON.stringify(MODS));
 var ROLES=[["Super Admin","Seluruh departemen, pengguna, integrasi, dan sistem",[1,1,1,1,1]],["Admin","Departemen sesuai kewenangan, laporan, konfigurasi yang diizinkan",[1,1,0,1,1]],["Department Manager","Dashboard dan laporan departemennya",[1,1,0,0,1]],["Supervisor","Pantau data dan aktivitas, laporan sesuai izin",[1,0,0,0,1]],["Staff","Modul yang diberikan",[1,0,0,0,0]],["Viewer","Hanya lihat data yang diizinkan",[1,0,0,0,0]]];
 var PERM=["Lihat data","Kelola modul","Kelola integrasi","Kelola pengguna","Lihat laporan"];
 var conns=[],kcfg={},mcfg={},toastT;
@@ -143,6 +145,33 @@ if(/not found|404|requested entity/i.test(m))return"Spreadsheet tidak ditemukan.
 if(/not supported for this document/i.test(m))return"File ini bukan Google Sheets asli (kemungkinan Excel di Drive). Simpan dulu sebagai Google Sheets.";
 return"Koneksi gagal: "+m}
 function runTest(c,api){if(api)return fetch(api.replace(/\/$/,"")+"/api/sheets/test",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({spreadsheetId:c.id,tab:c.tab})}).then(function(r){return r.json()},function(){throw new Error("WORKER_DOWN")});return mcpTest(c)}
+var persist={on:false,base:null,last:"",timer:null,busy:false,pend:false};
+function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7)}
+function idOf(v){v=String(v).trim();var m=v.match(/\/d\/([A-Za-z0-9_-]+)/);return m?m[1]:v}
+function setSv(t){var e=document.getElementById("sv");if(e)e.textContent=t}
+function apiBase(){var m=document.querySelector('meta[name="icms-api"]');return m&&m.content?m.content.replace(/\/$/,""):null}
+function ser(){conns.forEach(function(c){if(!c.uid)c.uid=uid()});var k={},m={},xd={},xm={};
+for(var a in kcfg){var c=kcfg[a];k[a]={how:c.how,merge:c.merge,srcs:c.srcs.map(function(x){return{cu:x.conn.uid,col:x.col,fc:x.fc,fv:x.fv,dc:x.dc}})}}
+for(var b in mcfg){var d=mcfg[b];m[b]={cu:d.conn.uid,hdr:d.hdr,dc:d.dc}}
+for(var q in MODS){if(!BASE[q])xd[q]=MODS[q];else{var ex=MODS[q][2].filter(function(n){return BASE[q][2].indexOf(n)<0});if(ex.length)xm[q]=ex}}
+return{v:1,conns:conns.map(function(c){return{uid:c.uid,dept:c.dept,mod:c.mod,id:c.id,tab:c.tab,int:c.int,st:c.st||null}}),kcfg:k,mcfg:m,xd:xd,xm:xm}}
+function hyd(st){if(!st)return;for(var k in st.xd||{})if(!MODS[k])MODS[k]=st.xd[k];
+for(var k2 in st.xm||{})if(MODS[k2])st.xm[k2].forEach(function(n){if(MODS[k2][2].indexOf(n)<0)MODS[k2][2].push(n)});
+conns.length=0;Object.keys(kcfg).forEach(function(x){delete kcfg[x]});Object.keys(mcfg).forEach(function(x){delete mcfg[x]});
+(st.conns||[]).forEach(function(c){if(MODS[c.dept])conns.push(c)});var by={};conns.forEach(function(c){by[c.uid]=c});
+for(var a in st.kcfg||{}){var c=st.kcfg[a],sr=(c.srcs||[]).map(function(x){return by[x.cu]?{conn:by[x.cu],col:x.col,fc:x.fc,fv:x.fv,dc:x.dc}:null}).filter(Boolean);if(sr.length)kcfg[a]={how:c.how,merge:c.merge,srcs:sr}}
+for(var b in st.mcfg||{}){var d=st.mcfg[b];if(by[d.cu])mcfg[b]={conn:by[d.cu],hdr:d.hdr,dc:d.dc}}}
+function chk(){if(!persist.on)return;var t=JSON.stringify(ser());if(t===persist.last)return;persist.last=t;setSv("Menyimpan\u2026");clearTimeout(persist.timer);persist.timer=setTimeout(doSave,700)}
+function doSave(){if(persist.busy){persist.pend=true;return}persist.busy=true;
+fetch(apiBase()+"/api/state",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({state:ser(),base:persist.base})})
+.then(function(r){return r.json()}).then(function(j){if(j.ok){persist.base=j.updated_at;setSv("Tersimpan")}else{persist.on=false;setSv("Gagal menyimpan");toast(j.message||"Gagal menyimpan konfigurasi.")}})
+.catch(function(){persist.last="";setSv("Gagal menyimpan")})
+.then(function(){persist.busy=false;if(persist.pend){persist.pend=false;persist.last="";chk()}})}
+function loadState(){var api=apiBase();if(api===null)return;setSv("Memuat\u2026");
+fetch(api+"/api/state").then(function(r){return r.json()}).then(function(j){
+if(!j.ok){setSv("Penyimpanan belum aktif");toast(j.message||"Penyimpanan belum aktif.");return}
+hyd(j.state);persist.base=j.updated_at;persist.on=true;persist.last=JSON.stringify(ser());setSv("Tersimpan");route()})
+.catch(function(){setSv("Penyimpanan tidak terjangkau")})}
 function cst(c){var t=c.st;if(!t)return '<span class="chip w">Belum diuji</span>';if(t.ok)return '<span class="chip ok">Tersambung</span><div class="sub" style="margin-top:4px">'+esc(t.title)+' \u00b7 '+t.headers.length+' kolom</div>';return '<span class="chip" style="color:#b23a2e">Gagal</span><div class="sub" style="margin-top:4px;max-width:260px">'+esc(t.message||"Koneksi gagal.")+'</div>'}
 function connFor(k,i){return conns.filter(function(c){var g=mcfg[k+"|"+i];return c.dept===k&&(i===undefined||c.mod===-1||c.mod===i||(g&&g.conn===c))})}
 function cur(r){if(r.indexOf("dept-")===0)return{k:r.slice(5),i:-1};if(r.indexOf("mod-")===0){var s=r.slice(4),x=s.lastIndexOf("-");return{k:s.slice(0,x),i:parseInt(s.slice(x+1),10)}}return{k:null,i:-1}}
@@ -261,15 +290,15 @@ else if(r.indexOf("mod-")===0){var q=cur(r),mm=MODS[q.k];t=mm&&mm[2][q.i]?mm[2][
 else if(T[r]){t=T[r][0];c=T[r][1];v.innerHTML={dashboard:dashboard,laporan:reports,"sumber-data":sheets,pengguna:users,aktivitas:logs,sistem:sistem}[r]()}
 else{t="Tidak ditemukan";c="Beranda";v.innerHTML=notfound()}
 document.getElementById("title").textContent=t;document.getElementById("crumb").textContent="ICMS / "+c+(c==="Beranda"&&r==="dashboard"?"":" / "+t);
-document.title=t+" – ICMS";document.querySelector("main").classList.toggle("bgm",r.indexOf("mod-")===0);document.querySelector("main").classList.toggle("bgd",r==="dashboard");side(r);document.getElementById("side").classList.remove("open");window.scrollTo(0,0);bind()}
+document.title=t+" – ICMS";document.querySelector("main").classList.toggle("bgm",r.indexOf("mod-")===0);document.querySelector("main").classList.toggle("bgd",r==="dashboard");side(r);document.getElementById("side").classList.remove("open");window.scrollTo(0,0);bind();chk()}
 function bind(){
 var $=function(i){return document.getElementById(i)};
 if($("cd")){var fm=function(){var k=$("cd").value;$("cmod").innerHTML='<option value="-1">Semua modul</option>'+MODS[k][2].map(function(x,i){return '<option value="'+i+'">'+esc(x)+'</option>'}).join("")};$("cd").onchange=fm;fm()}
-if($("add"))$("add").onclick=function(){var id=$("cid").value.trim(),tab=$("ct").value.trim(),iv=parseInt($("ci").value,10)||60;
+if($("add"))$("add").onclick=function(){var id=idOf($("cid").value),tab=$("ct").value.trim(),iv=parseInt($("ci").value,10)||60;
 if(!id||!tab){toast("Isi Spreadsheet ID dan nama tab terlebih dahulu.");return}
 if(iv<30){toast("Interval minimum 30 detik.");return}
 if(conns.some(function(c){return c.dept===$("cd").value&&c.id===id&&c.tab===tab&&c.mod===parseInt($("cmod").value,10)})){toast("Koneksi yang sama sudah ada.");return}
-conns.push({dept:$("cd").value,mod:parseInt($("cmod").value,10),id:id,tab:tab,int:iv});toast("Koneksi disimpan.");route()};
+conns.push({uid:uid(),dept:$("cd").value,mod:parseInt($("cmod").value,10),id:id,tab:tab,int:iv});toast("Koneksi disimpan.");route()};
 fbind();
 document.querySelectorAll("[data-ms]").forEach(function(b){b.onclick=function(){openMod(b.dataset.ms)}});
 document.querySelectorAll("[data-ks]").forEach(function(b){b.onclick=function(){openKpi(b.dataset.ks)}});
@@ -289,7 +318,7 @@ document.getElementById("mb").onclick=function(){document.getElementById("side")
 document.getElementById("bell").onclick=function(){toast("Tidak ada notifikasi.")};
 document.getElementById("gs").addEventListener("keydown",function(e){if(e.key!=="Enter")return;var q=this.value.trim().toLowerCase();if(!q)return;
 for(var k in MODS){if(MODS[k][0].toLowerCase().indexOf(q)>-1||MODS[k][2].some(function(x){return x.toLowerCase().indexOf(q)>-1})){location.hash="dept-"+k;return}}toast("Tidak ada hasil untuk “"+this.value+"”.")});
-window.addEventListener("hashchange",route);route();
+window.addEventListener("hashchange",route);route();loadState();
 </script>
 </body>
 </html>
