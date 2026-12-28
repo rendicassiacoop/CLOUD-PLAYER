@@ -90,6 +90,45 @@ async function gs(env, path) {
   return j;
 }
 
+function needDB(env) {
+  if (!env.DB) throw new ApiError(500, "Database D1 belum disambungkan. Ikuti langkah Database di README.");
+}
+async function readState(env) {
+  needDB(env);
+  try {
+    return await env.DB.prepare("SELECT value, updated_at FROM app_state WHERE key = 'config'").first();
+  } catch (e) {
+    throw new ApiError(500, "Tabel database belum dibuat. Jalankan isi schema.sql di Console D1.");
+  }
+}
+async function saveState(env, req) {
+  const raw = await req.text();
+  if (raw.length > 400000) throw new ApiError(413, "Konfigurasi terlalu besar.");
+  let body;
+  try { body = JSON.parse(raw); } catch (e) { throw new ApiError(400, "Format data tidak valid."); }
+  const st = body && body.state;
+  if (!st || typeof st !== "object" || !Array.isArray(st.conns) || st.conns.length > 500)
+    throw new ApiError(400, "Isi konfigurasi tidak valid.");
+  const conflict = () => new ApiError(409, "Konfigurasi sudah diubah pengguna lain. Muat ulang halaman, lalu ulangi perubahan Anda.");
+  const row = await readState(env);
+  const now = new Date().toISOString();
+  const value = JSON.stringify(st);
+  if (row) {
+    if ((body.base || null) !== row.updated_at) throw conflict();
+    const r = await env.DB.prepare("UPDATE app_state SET value = ?1, updated_at = ?2 WHERE key = 'config' AND updated_at = ?3")
+      .bind(value, now, row.updated_at).run();
+    if (!r.meta || r.meta.changes !== 1) throw conflict();
+  } else {
+    try {
+      await env.DB.prepare("INSERT INTO app_state (key, value, updated_at) VALUES ('config', ?1, ?2)").bind(value, now).run();
+    } catch (e) { throw conflict(); }
+  }
+  const summary = "koneksi " + st.conns.length + ", kpi " + Object.keys(st.kcfg || {}).length + ", modul " + Object.keys(st.mcfg || {}).length;
+  await env.DB.prepare("INSERT INTO config_history (saved_at, size, summary) VALUES (?1, ?2, ?3)").bind(now, value.length, summary).run().catch(() => {});
+  await env.DB.prepare("DELETE FROM config_history WHERE id <= (SELECT MAX(id) FROM config_history) - 500").run().catch(() => {});
+  return { ok: true, updated_at: now };
+}
+
 async function testConnection(env, body) {
   // Boleh menempel ID saja, atau seluruh alamat (URL) spreadsheet.
   const raw = String(body.spreadsheetId || "").trim();
@@ -116,9 +155,10 @@ export default {
     const reqOrigin = req.headers.get("Origin") || "";
     let sameSite = false;
     try { sameSite = new URL(reqOrigin).host === url.host; } catch (e) { /* tidak ada Origin */ }
+    const allowed = sameSite || (!!origin && reqOrigin === origin);
     const cors = {
-      "Access-Control-Allow-Origin": origin || reqOrigin || "null",
-      "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
+      "Access-Control-Allow-Origin": allowed ? reqOrigin : origin || "null",
+      "Access-Control-Allow-Methods": "POST, GET, PUT, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type",
       Vary: "Origin",
     };
@@ -133,9 +173,17 @@ export default {
       if (url.pathname === "/api/sheets/test" && req.method === "POST") {
         if (!env.GOOGLE_SERVICE_ACCOUNT_EMAIL || !env.GOOGLE_PRIVATE_KEY)
           throw new ApiError(500, "Secret GOOGLE_SERVICE_ACCOUNT_EMAIL atau GOOGLE_PRIVATE_KEY belum diisi di Cloudflare.");
-        if (!(sameSite || (origin && reqOrigin === origin))) throw new ApiError(403, "Asal permintaan tidak diizinkan.");
+        if (!allowed) throw new ApiError(403, "Asal permintaan tidak diizinkan.");
         const body = await req.json().catch(() => ({}));
         return send(await testConnection(env, body));
+      }
+      if (url.pathname === "/api/state" && req.method === "GET") {
+        const row = await readState(env);
+        return send({ ok: true, state: row ? JSON.parse(row.value) : null, updated_at: row ? row.updated_at : null });
+      }
+      if (url.pathname === "/api/state" && req.method === "PUT") {
+        if (!allowed) throw new ApiError(403, "Asal permintaan tidak diizinkan.");
+        return send(await saveState(env, req));
       }
       return send({ ok: false, message: "Rute tidak ditemukan." }, 404);
     } catch (e) {
