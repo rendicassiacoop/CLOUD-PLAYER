@@ -172,13 +172,24 @@ fetch(api+"/api/state").then(function(r){return r.json()}).then(function(j){
 if(!j.ok){setSv("Penyimpanan belum aktif");toast(j.message||"Penyimpanan belum aktif.");return}
 hyd(j.state);persist.base=j.updated_at;persist.on=true;persist.last=JSON.stringify(ser());setSv("Tersimpan");route()})
 .catch(function(){setSv("Penyimpanan tidak terjangkau")})}
+var kval={},kts=null,kbusy=false,kpend=false,kfail=false,ksig="";
+function fmtN(v){return v==null?"\u2014":Number(v).toLocaleString("id-ID",{maximumFractionDigits:2})}
+function kf(key){var r=kval[key];if(!r)return{t:"\u2014",s:"",m:""};if(r.err)return{t:"\u2014",s:"",m:r.err};var m=[];if(r.value==null)m.push("Tidak ada baris yang cocok");else if(r.rows!=null)m.push(fmtN(r.rows)+" baris dihitung");if(r.skipped)m.push(r.skipped+" baris bukan angka diabaikan");if(r.nodate&&flt.m.length)m.push("Filter bulan tidak berlaku: kolom tanggal belum diisi");return{t:fmtN(r.value),s:r.value==null?"":" s",m:m.join(". ")}}
+function paintK(){document.querySelectorAll("[data-kv]").forEach(function(e){var k=e.dataset.kv,f=kf(k);e.textContent=f.t;e.className="v"+f.s;var m=document.querySelector('[data-km="'+k+'"]');if(m){m.textContent=f.m;m.style.color=kval[k]&&kval[k].err?"#b23a2e":""}});document.querySelectorAll("[data-kts]").forEach(function(e){e.textContent=kts||"\u2014";e.className="v"+(kts?" s":"")})}
+function kspecs(){var o=[];for(var k in kcfg){var c=kcfg[k];o.push({key:k,how:c.how,merge:c.merge,srcs:c.srcs.map(function(x){return{id:x.conn.id,tab:x.conn.tab,col:x.col,fc:x.fc,fv:x.fv,dc:x.dc}})})}return o}
+function refreshK(){var api=apiBase();if(api===null)return;var sp=kspecs();if(!sp.length)return;if(kbusy){kpend=true;return}kbusy=true;
+fetch(api+"/api/kpi/compute",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({specs:sp,period:{y:flt.y,months:flt.m}})})
+.then(function(r){return r.json()}).then(function(j){if(j.ok){kfail=false;kval=j.results;kts=new Date().toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});paintK()}else if(!kfail){kfail=true;toast(j.message||"Gagal menghitung KPI.")}})
+.catch(function(){if(!kfail){kfail=true;toast("Server tidak terjangkau saat menghitung KPI.")}})
+.then(function(){kbusy=false;if(kpend){kpend=false;refreshK()}})}
+function chkK(){var sg=JSON.stringify([kspecs(),flt.y,flt.m]);if(sg===ksig)return;ksig=sg;refreshK()}
 function cst(c){var t=c.st;if(!t)return '<span class="chip w">Belum diuji</span>';if(t.ok)return '<span class="chip ok">Tersambung</span><div class="sub" style="margin-top:4px">'+esc(t.title)+' \u00b7 '+t.headers.length+' kolom</div>';return '<span class="chip" style="color:#b23a2e">Gagal</span><div class="sub" style="margin-top:4px;max-width:260px">'+esc(t.message||"Koneksi gagal.")+'</div>'}
 function connFor(k,i){return conns.filter(function(c){var g=mcfg[k+"|"+i];return c.dept===k&&(i===undefined||c.mod===-1||c.mod===i||(g&&g.conn===c))})}
 function cur(r){if(r.indexOf("dept-")===0)return{k:r.slice(5),i:-1};if(r.indexOf("mod-")===0){var s=r.slice(4),x=s.lastIndexOf("-");return{k:s.slice(0,x),i:parseInt(s.slice(x+1),10)}}return{k:null,i:-1}}
 function tabs(k,i){var m=MODS[k],h='<div class="tabs" style="--c:'+m[1]+'"><a href="#dept-'+k+'" class="'+(i<0?'on':'')+'">Dashboard</a>';m[2].forEach(function(x,j){h+='<a href="#mod-'+k+'-'+j+'" class="'+(i===j?'on':'')+'">'+esc(x)+'</a>'});return h+'</div>'+fbar()}
 function modpage(k,i){var m=MODS[k];if(!m||!m[2][i])return notfound();var cs=connFor(k,i);
 var h='<div class="hero hb"><div><h2>'+esc(m[2][i])+'</h2><p>Modul '+esc(m[0])+'. Datanya diambil dari Google Sheets yang ditetapkan untuk modul ini.</p></div><a class="btn g" href="#sumber-data">Atur sumber data</a><img class="hlogo" src="'+LOGO+'" alt="Logo Cassia Co-op"></div>'+tabs(k,i);
-h+=(MKPI[m[2][i]]?'<div class="grid k3"'+(MKPI[m[2][i]].length>5?'':' style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))"')+'>'+MKPI[m[2][i]].map(function(x,j){return kpiS(k,"m"+i+"."+j,x)}).join("")+'</div>':'')+'<div class="grid k3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">'+(MKPI[m[2][i]]?kpi("Sinkronisasi terakhir"):kpiS(k,"t"+i,"Total baris")+kpi("Sinkronisasi terakhir"))+'</div>';
+h+=(MKPI[m[2][i]]?'<div class="grid k3"'+(MKPI[m[2][i]].length>5?'':' style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))"')+'>'+MKPI[m[2][i]].map(function(x,j){return kpiS(k,"m"+i+"."+j,x)}).join("")+'</div>':'')+'<div class="grid k3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">'+(MKPI[m[2][i]]?kpi("Sinkronisasi terakhir",kts):kpiS(k,"t"+i,"Total baris")+kpi("Sinkronisasi terakhir",kts))+'</div>';
 h+='<div class="card" style="margin-top:16px"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap"><div><h3>Data '+esc(m[2][i])+'</h3><div class="sub">Filter tanggal, bulan, dan tahun aktif setelah data tersedia'+(mcfg[k+"|"+i]?' · '+esc(mcfg[k+"|"+i].conn.tab)+', baris judul '+mcfg[k+"|"+i].hdr:'')+'</div></div><button class="btn g" data-ms="'+k+'|'+i+'">Atur sumber</button></div>';
 if(!cs.length)h+='<div class="empty" style="margin-top:14px"><b>Modul belum aktif</b>Hubungkan spreadsheet dan petakan kolomnya agar tabel dan grafik terisi.<br><a class="btn" href="#sumber-data">Hubungkan Google Sheets</a></div>';
 else{h+='<div class="ov"><table><tr><th>Spreadsheet</th><th>Tab</th><th>Interval</th></tr>';cs.forEach(function(c){h+='<tr><td>'+esc(c.id)+'</td><td>'+esc(c.tab)+'</td><td>'+c.int+' detik</td></tr>'});h+='</table></div><div class="empty" style="margin-top:14px"><b>Menunggu sinkronisasi</b>Tabel data muncul setelah backend Worker membaca spreadsheet.</div>'}
@@ -196,7 +207,7 @@ function dicon(k,s,w){return '<span class="di" style="--c:'+MODS[k][1]+';width:'
 var MREP={};
 var MKPI={"Logistics & Distribution":["Pengiriman Aktif","Terkirim","Terlambat","Total Armada"],"Certification Management":["Organik EU","Organik NOP","RFA","Konvensional"],"Supplier Management":["Jumlah Supplier","Supplier Aktif","Supplier Tidak Aktif","Supplier Organik","Supplier RFA","Supplier Konvensional","Top Supplier"],"Incoming Management":["Incoming Raw Material B&C","Incoming Stick","Sertifikasi Organik","Sertifikasi RFA","Sertifikasi Konvensional"],"Update Harga Raw Material":["Harga Dasar Cassia Coop","Harga di Tingkat Petani","Harga di Tingkat Kolektor","Harga di Tingkat Kompetitor"]};
 function kname(m,s){if(s[0]==="t")return"Total baris";if(s[0]==="r")return MREP[m[2][+s.slice(1)]]||"KPI";if(s[0]==="m"){var z=s.slice(1).split(".");return((MKPI[m[2][+z[0]]]||[])[+z[1]])||"KPI"}return(m[3]||[])[+s]||"KPI"}
-function kpiS(k,i,l){var c=kcfg[k+"|"+i],t=c?c.srcs.map(function(x){return esc(x.conn.tab)}).filter(function(v,j,r){return r.indexOf(v)===j}).join(", "):"";return '<div class="card kpi"><div class="sub">'+esc(l)+'</div><div class="v">\u2014</div><div class="kb">'+(c?'<span class="chip w">'+esc(c.how)+' \u00b7 '+c.srcs.length+' sumber</span><div class="sub" style="margin-top:6px">'+t+'</div>':'<span class="chip">Sumber belum diatur</span>')+'<div><button class="btn g" data-ks="'+k+'|'+i+'">Atur sumber</button></div></div></div>'}
+function kpiS(k,i,l){var c=kcfg[k+"|"+i],f=kf(k+"|"+i),t=c?c.srcs.map(function(x){return esc(x.conn.tab)}).filter(function(v,j,r){return r.indexOf(v)===j}).join(", "):"";return '<div class="card kpi"><div class="sub">'+esc(l)+'</div><div class="v'+f.s+'" data-kv="'+k+'|'+i+'">'+f.t+'</div><div class="sub" data-km="'+k+'|'+i+'" style="margin-top:2px'+(kval[k+"|"+i]&&kval[k+"|"+i].err?";color:#b23a2e":"")+'">'+esc(f.m)+'</div><div class="kb">'+(c?'<span class="chip w">'+esc(c.how)+' \u00b7 '+c.srcs.length+' sumber</span><div class="sub" style="margin-top:6px">'+t+'</div>':'<span class="chip">Sumber belum diatur</span>')+'<div><button class="btn g" data-ks="'+k+'|'+i+'">Atur sumber</button></div></div></div>'}
 function openKpi(key){var p=key.split("|"),k=p[0],m=MODS[k],name=kname(m,p[1]),cs=connFor(k),c=kcfg[key]||{};
 var o=document.createElement("div");o.className="mdl";o.setAttribute("role","dialog");o.setAttribute("aria-modal","true");
 var cl=function(){o.remove()},q=function(x){return o.querySelector(x)};
@@ -236,16 +247,16 @@ function fin(){var h='<div style="display:flex;gap:8px;align-items:center;flex-w
 MN.forEach(function(n,i){var o=flt.m.indexOf(i)>-1;h+='<button class="chip-b'+(o?' on':'')+'" data-mo="'+i+'" aria-pressed="'+o+'">'+n+'</button>'});
 return h+'</div><div class="sub" style="margin-top:8px">Menampilkan: <b>'+fsum()+'</b>. Pilih satu atau beberapa bulan. Filter berlaku untuk semua kartu, grafik, dan tabel setelah data tersinkron.</div>'}
 function fbar(){return '<div class="fbar card" style="margin-top:14px;padding:12px 16px">'+fin()+'</div>'}
-function fre(){document.querySelectorAll(".fbar").forEach(function(el){el.innerHTML=fin()})}
+function fre(){document.querySelectorAll(".fbar").forEach(function(el){el.innerHTML=fin()});chkK()}
 function fbind(){document.querySelectorAll(".fbar").forEach(function(el){
 el.onclick=function(e){var t=e.target.closest("button");if(!t)return;
 if(t.hasAttribute("data-mall"))flt.m=[];else if(t.hasAttribute("data-mo")){var i=+t.dataset.mo,q=flt.m.indexOf(i);if(q>-1)flt.m.splice(q,1);else flt.m.push(i);if(flt.m.length===12)flt.m=[]}else return;fre()};
 el.onchange=function(e){if(e.target.id==="fy"){flt.y=+e.target.value;fre()}}})}
-function kpi(l,v){return '<div class="card kpi"><div class="sub">'+esc(l)+'</div><div class="v'+(v!=null?' s':'')+'">'+(v==null?'—':v)+'</div></div>'}
+function kpi(l,v){return '<div class="card kpi"><div class="sub">'+esc(l)+'</div><div class="v'+(v!=null?' s':'')+'"'+(l==="Sinkronisasi terakhir"?' data-kts="1"':'')+'>'+(v==null?'—':v)+'</div></div>'}
 function dashboard(){
 var n=Object.keys(MODS).length,linked=0,mods=0;for(var k in MODS){if(connFor(k).length)linked++;mods+=MODS[k][2].length}
 var h='<div class="hero hd"><div><h2>Seluruh operasional perusahaan, satu tampilan</h2><p>Angka di dashboard ini berasal dari Google Sheets tiap departemen. Hubungkan sumber data pertama Anda untuk mulai menampilkan KPI.</p></div><a class="btn" href="#sumber-data">Hubungkan Google Sheets</a></div>';
-h+=fbar()+'<div class="grid k4">'+kpi("Departemen terhubung",linked+" / "+n).replace('class="v s"','class="v s"')+kpi("Modul tersedia",mods)+kpi("Sinkronisasi terakhir")+kpi("Kesalahan sinkronisasi",0)+'</div>';
+h+=fbar()+'<div class="grid k4">'+kpi("Departemen terhubung",linked+" / "+n).replace('class="v s"','class="v s"')+kpi("Modul tersedia",mods)+kpi("Sinkronisasi terakhir",kts)+kpi("Kesalahan sinkronisasi",0)+'</div>';
 h+='<div class="grid k2"><div class="card"><h3>Aktivitas operasional</h3><div class="sub">Grafik muncul setelah ada data tersinkron</div><div class="empty" style="margin-top:14px"><b>Belum ada data</b>Pilih departemen dan petakan kolom spreadsheet-nya.</div></div><div class="card"><h3>Data terbaru</h3><div class="sub">Ringkasan dari semua departemen</div><div class="empty" style="margin-top:14px"><b>Kosong</b>Belum ada sinkronisasi.</div></div></div>';
 h+='<div class="grid k3">';
 for(var k in MODS){var c=connFor(k).length;h+='<a class="card dc" style="--c:'+MODS[k][1]+'" href="#dept-'+k+'"><div style="display:flex;gap:12px;align-items:center;margin-bottom:10px">'+dicon(k,44)+'<h3 style="margin:0">'+esc(MODS[k][0])+'</h3></div><div class="sub" style="margin-bottom:12px">'+MODS[k][2].length+' modul</div><span class="chip '+(c?'w':'')+'">'+(c?c+' koneksi, belum disinkronkan':'Belum terhubung')+'</span></a>'}
@@ -290,7 +301,7 @@ else if(r.indexOf("mod-")===0){var q=cur(r),mm=MODS[q.k];t=mm&&mm[2][q.i]?mm[2][
 else if(T[r]){t=T[r][0];c=T[r][1];v.innerHTML={dashboard:dashboard,laporan:reports,"sumber-data":sheets,pengguna:users,aktivitas:logs,sistem:sistem}[r]()}
 else{t="Tidak ditemukan";c="Beranda";v.innerHTML=notfound()}
 document.getElementById("title").textContent=t;document.getElementById("crumb").textContent="ICMS / "+c+(c==="Beranda"&&r==="dashboard"?"":" / "+t);
-document.title=t+" – ICMS";document.querySelector("main").classList.toggle("bgm",r.indexOf("mod-")===0);document.querySelector("main").classList.toggle("bgd",r==="dashboard");side(r);document.getElementById("side").classList.remove("open");window.scrollTo(0,0);bind();chk()}
+document.title=t+" – ICMS";document.querySelector("main").classList.toggle("bgm",r.indexOf("mod-")===0);document.querySelector("main").classList.toggle("bgd",r==="dashboard");side(r);document.getElementById("side").classList.remove("open");window.scrollTo(0,0);bind();chk();chkK()}
 function bind(){
 var $=function(i){return document.getElementById(i)};
 if($("cd")){var fm=function(){var k=$("cd").value;$("cmod").innerHTML='<option value="-1">Semua modul</option>'+MODS[k][2].map(function(x,i){return '<option value="'+i+'">'+esc(x)+'</option>'}).join("")};$("cd").onchange=fm;fm()}
@@ -318,7 +329,7 @@ document.getElementById("mb").onclick=function(){document.getElementById("side")
 document.getElementById("bell").onclick=function(){toast("Tidak ada notifikasi.")};
 document.getElementById("gs").addEventListener("keydown",function(e){if(e.key!=="Enter")return;var q=this.value.trim().toLowerCase();if(!q)return;
 for(var k in MODS){if(MODS[k][0].toLowerCase().indexOf(q)>-1||MODS[k][2].some(function(x){return x.toLowerCase().indexOf(q)>-1})){location.hash="dept-"+k;return}}toast("Tidak ada hasil untuk “"+this.value+"”.")});
-window.addEventListener("hashchange",route);route();loadState();
+window.addEventListener("hashchange",route);route();loadState();setInterval(function(){refreshK()},60000);
 </script>
 </body>
 </html>
