@@ -129,6 +129,124 @@ async function saveState(env, req) {
   return { ok: true, updated_at: now };
 }
 
+// ---------- Penghitung KPI ----------
+const MONTHS = { jan:0, januari:0, feb:1, februari:1, mar:2, maret:2, apr:3, april:3, mei:4, may:4, jun:5, juni:5,
+  jul:6, juli:6, agu:7, agt:7, agustus:7, aug:7, sep:8, sept:8, september:8, okt:9, oktober:9, oct:9,
+  nov:10, november:10, des:11, desember:11, dec:11 };
+const sheetCache = new Map();
+async function cached(key, ttl, fn) {
+  const now = Date.now(), h = sheetCache.get(key);
+  if (h && now - h.t < ttl) return h.v;
+  const v = await fn();
+  sheetCache.set(key, { t: now, v });
+  if (sheetCache.size > 200) sheetCache.delete(sheetCache.keys().next().value);
+  return v;
+}
+const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim().toLowerCase();
+const colL = (i) => { let r = ""; i++; while (i > 0) { const m = (i - 1) % 26; r = String.fromCharCode(65 + m) + r; i = Math.floor((i - 1) / 26); } return r; };
+const idOf = (v) => { v = String(v || "").trim(); const m = v.match(/\/d\/([A-Za-z0-9_-]+)/); return m ? m[1] : v; };
+
+function parseNum(v) {
+  if (typeof v === "number") return v;
+  let s = String(v == null ? "" : v).replace(/\s|rp|kg|%/gi, "");
+  if (!s || s === "-") return null;
+  const c = s.includes(","), d = s.includes(".");
+  if (c && d) s = s.lastIndexOf(",") > s.lastIndexOf(".") ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, "");
+  else if (c) s = s.replace(",", ".");
+  else if (d && /^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, "");
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+function parseDate(v) {
+  v = String(v == null ? "" : v).trim();
+  let m;
+  if ((m = v.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/))) return { y: +m[3], mo: +m[2] - 1 };
+  if ((m = v.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/))) return { y: +m[1], mo: +m[2] - 1 };
+  if ((m = v.match(/(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})/)) && MONTHS[m[2].toLowerCase()] !== undefined) return { y: +m[3], mo: MONTHS[m[2].toLowerCase()] };
+  if ((m = v.match(/^([A-Za-z]+)\s+(\d{4})/)) && MONTHS[m[1].toLowerCase()] !== undefined) return { y: +m[2], mo: MONTHS[m[1].toLowerCase()] };
+  return null;
+}
+
+async function loadCols(env, idRaw, tab, names) {
+  const id = idOf(idRaw);
+  if (!/^[A-Za-z0-9_-]{20,}$/.test(id)) throw new ApiError(400, "Spreadsheet ID tidak valid.");
+  const q = "'" + String(tab).replace(/'/g, "''") + "'";
+  const hdr = await cached("h|" + id + "|" + tab, 30000, async () => {
+    const v = await gs(env, encodeURIComponent(id) + "/values/" + encodeURIComponent(q + "!1:1"));
+    return (v.values && v.values[0]) || [];
+  });
+  const idx = new Map();
+  hdr.forEach((h, i) => { if (!idx.has(norm(h))) idx.set(norm(h), i); });
+  const missing = names.filter((n) => !idx.has(norm(n)));
+  if (missing.length)
+    throw new ApiError(400, 'Kolom "' + missing[0] + '" tidak ditemukan di tab "' + tab + '". Kolom yang ada: ' +
+      hdr.map((h) => String(h).replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 40).join(", ") + ".");
+  const uniq = [...new Set(names.map(norm))];
+  const use = uniq.length ? uniq.map((n) => idx.get(n)) : [0];
+  const qs = "majorDimension=COLUMNS&valueRenderOption=FORMATTED_VALUE&" +
+    use.map((i) => "ranges=" + encodeURIComponent(q + "!" + colL(i) + "2:" + colL(i))).join("&");
+  const res = await cached("d|" + id + "|" + tab + "|" + use.join(","), 30000, () => gs(env, encodeURIComponent(id) + "/values:batchGet?" + qs));
+  const data = new Map();
+  let n = 0;
+  use.forEach((ci, k) => {
+    const col = (res.valueRanges && res.valueRanges[k] && res.valueRanges[k].values && res.valueRanges[k].values[0]) || [];
+    data.set(ci, col);
+    if (col.length > n) n = col.length;
+  });
+  return { get: (name) => data.get(idx.get(norm(name))) || [], n };
+}
+
+async function computeSpec(env, spec, period) {
+  const how = spec.how, pooled = !(spec.merge === "Jumlahkan hasil tiap sumber" && how !== "Rata-rata");
+  const useDate = period && Number.isInteger(period.y) && period.y > 0;
+  const months = (period && Array.isArray(period.months)) ? period.months : [];
+  const agg = { sum: 0, cnt: 0, count: 0, set: new Set(), skipped: 0, nodate: false, perSrc: 0 };
+  if (!Array.isArray(spec.srcs) || !spec.srcs.length) throw new ApiError(400, "Belum ada sumber.");
+  for (const src of spec.srcs) {
+    const col = src.col && src.col !== "semua baris" ? src.col : "";
+    if (!col && how !== "Hitung baris") throw new ApiError(400, "Kolom yang dihitung belum diisi.");
+    const names = [col, src.fc, src.dc].filter(Boolean);
+    const { get, n } = await loadCols(env, src.id, src.tab, names);
+    const C = col ? get(col) : [], F = src.fc ? get(src.fc) : [], D = src.dc ? get(src.dc) : [];
+    if (!src.dc) agg.nodate = true;
+    const local = { sum: 0, cnt: 0, count: 0, set: new Set() };
+    const fv = norm(src.fv);
+    for (let i = 0; i < n; i++) {
+      if (src.fc && norm(F[i]) !== fv) continue;
+      if (src.dc && useDate) {
+        const d = parseDate(D[i]);
+        if (!d || d.y !== period.y) continue;
+        if (months.length && months.indexOf(d.mo) < 0) continue;
+      }
+      if (how === "Hitung baris") { if (!col || norm(C[i])) local.count++; }
+      else if (how === "Hitung nilai unik") { const v = norm(C[i]); if (v) local.set.add(v); }
+      else { const x = parseNum(C[i]); if (x === null) { if (norm(C[i])) agg.skipped++; continue; } local.sum += x; local.cnt++; }
+    }
+    if (pooled) {
+      agg.sum += local.sum; agg.cnt += local.cnt; agg.count += local.count;
+      local.set.forEach((v) => agg.set.add(v));
+    } else {
+      agg.sum += local.sum; agg.cnt += local.cnt; agg.count += local.count; agg.perSrc += local.set.size;
+    }
+  }
+  let value, rows;
+  if (how === "Jumlah") { value = agg.sum; rows = agg.cnt; }
+  else if (how === "Rata-rata") { value = agg.cnt ? agg.sum / agg.cnt : null; rows = agg.cnt; }
+  else if (how === "Hitung baris") { value = agg.count; rows = agg.count; }
+  else { value = pooled ? agg.set.size : agg.perSrc; rows = value; }
+  return { value, rows, skipped: agg.skipped, nodate: agg.nodate };
+}
+
+async function computeKpis(env, body) {
+  const specs = Array.isArray(body.specs) ? body.specs.slice(0, 100) : [];
+  const results = {};
+  for (const sp of specs) {
+    try { results[sp.key] = await computeSpec(env, sp, body.period); }
+    catch (e) { results[sp.key] = { err: e instanceof ApiError ? e.message : "Gagal menghitung: " + (e && e.message ? e.message : "kesalahan tidak diketahui") }; }
+  }
+  return { ok: true, results, at: new Date().toISOString() };
+}
+
 async function testConnection(env, body) {
   // Boleh menempel ID saja, atau seluruh alamat (URL) spreadsheet.
   const raw = String(body.spreadsheetId || "").trim();
@@ -176,6 +294,16 @@ export default {
         if (!allowed) throw new ApiError(403, "Asal permintaan tidak diizinkan.");
         const body = await req.json().catch(() => ({}));
         return send(await testConnection(env, body));
+      }
+      if (url.pathname === "/api/kpi/compute" && req.method === "POST") {
+        if (!env.GOOGLE_SERVICE_ACCOUNT_EMAIL || !env.GOOGLE_PRIVATE_KEY)
+          throw new ApiError(500, "Secret GOOGLE_SERVICE_ACCOUNT_EMAIL atau GOOGLE_PRIVATE_KEY belum diisi di Cloudflare.");
+        if (!allowed) throw new ApiError(403, "Asal permintaan tidak diizinkan.");
+        const raw = await req.text();
+        if (raw.length > 400000) throw new ApiError(413, "Permintaan terlalu besar.");
+        let body;
+        try { body = JSON.parse(raw); } catch (e) { throw new ApiError(400, "Format data tidak valid."); }
+        return send(await computeKpis(env, body || {}));
       }
       if (url.pathname === "/api/state" && req.method === "GET") {
         const row = await readState(env);
