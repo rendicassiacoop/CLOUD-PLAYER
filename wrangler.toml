@@ -13,3 +13,7 @@ enabled = true
 binding = "DB"
 database_name = "icms-db"
 database_id = "fae1cf2f-1f9d-4109-b6e9-cc2c7d4d3eaa"
+[vars]
+ACCESS_TEAM_DOMAIN = "nama-tim.cloudflareaccess.com"
+ACCESS_AUD = "isi-aud-tag"
+SUPER_ADMIN_EMAILS = "email-anda@gmail.com"
