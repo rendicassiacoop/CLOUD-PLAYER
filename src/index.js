@@ -205,45 +205,76 @@ async function loadCols(env, idRaw, tab, names) {
 
 async function computeSpec(env, spec, period) {
   const how = spec.how, pooled = !(spec.merge === "Jumlahkan hasil tiap sumber" && how !== "Rata-rata");
+  const view = (spec.view === "bar" || spec.view === "line") ? "bulan" : spec.view === "kat" ? "kat" : "";
   const useDate = period && Number.isInteger(period.y) && period.y > 0;
   const months = (period && Array.isArray(period.months)) ? period.months : [];
   const agg = { sum: 0, cnt: 0, count: 0, set: new Set(), skipped: 0, baddate: 0, nodate: false, perSrc: 0 };
+  const mk = () => ({ sum: 0, cnt: 0, count: 0, set: new Set() });
+  const mon = view === "bulan" ? Array.from({ length: 12 }, mk) : null;
+  const cats = view === "kat" ? new Map() : null;
+  const catCol = view === "kat" ? String(spec.cat || "").trim() : "";
+  if (view === "kat" && !catCol) throw new ApiError(400, "Kolom kategori untuk grafik belum diisi.");
   if (!Array.isArray(spec.srcs) || !spec.srcs.length) throw new ApiError(400, "Belum ada sumber.");
   for (const src of spec.srcs) {
     const col = src.col && src.col !== "semua baris" ? src.col : "";
     if (!col && how !== "Hitung baris") throw new ApiError(400, "Kolom yang dihitung belum diisi.");
+    if (view === "bulan" && !src.dc) throw new ApiError(400, "Grafik per bulan memerlukan Kolom tanggal. Isi di Atur sumber.");
     const hasF = !!(src.fc && String(src.fv || "").trim());
-    const names = [col, hasF ? src.fc : "", src.dc].filter(Boolean);
+    const names = [col, hasF ? src.fc : "", src.dc, catCol].filter(Boolean);
     const { get, n } = await loadCols(env, src.id, src.tab, names);
-    const C = col ? get(col) : [], F = hasF ? get(src.fc) : [], D = src.dc ? get(src.dc) : [];
+    const C = col ? get(col) : [], F = hasF ? get(src.fc) : [], D = src.dc ? get(src.dc) : [], K = catCol ? get(catCol) : [];
     if (!src.dc) agg.nodate = true;
-    const local = { sum: 0, cnt: 0, count: 0, set: new Set() };
+    const local = mk();
     const fv = norm(src.fv);
     for (let i = 0; i < n; i++) {
       if (hasF && norm(F[i]) !== fv) continue;
+      let d = null, inYear = true, inMonths = true;
       if (src.dc && useDate) {
-        const d = parseDate(D[i]);
+        d = parseDate(D[i]);
         if (!d) { if (norm(D[i])) agg.baddate++; continue; }
-        if (d.y !== period.y) continue;
-        if (months.length && months.indexOf(d.mo) < 0) continue;
+        inYear = d.y === period.y;
+        inMonths = !months.length || months.indexOf(d.mo) >= 0;
       }
-      if (how === "Hitung baris") { if (!col || norm(C[i])) local.count++; }
-      else if (how === "Hitung nilai unik") { const v = norm(C[i]); if (v) local.set.add(v); }
-      else { const x = parseNum(C[i]); if (x === null) { if (norm(C[i])) agg.skipped++; continue; } local.sum += x; local.cnt++; }
+      const forHead = inYear && inMonths;
+      const forMon = !!(mon && d && inYear);
+      if (!forHead && !forMon) continue;
+      let x = null, v = "", ok = true;
+      if (how === "Hitung baris") ok = !col || !!norm(C[i]);
+      else if (how === "Hitung nilai unik") v = norm(C[i]);
+      else {
+        x = parseNum(C[i]);
+        if (x === null) { if (forHead && norm(C[i])) agg.skipped++; continue; }
+      }
+      const add = (t) => {
+        if (how === "Hitung baris") { if (ok) t.count++; }
+        else if (how === "Hitung nilai unik") { if (v) t.set.add(v); }
+        else { t.sum += x; t.cnt++; }
+      };
+      if (forHead) add(local);
+      if (forMon) add(mon[d.mo]);
+      if (cats && forHead) {
+        const lab = String(K[i] == null ? "" : K[i]).trim() || "(kosong)", kk = norm(lab);
+        let t = cats.get(kk);
+        if (!t) { t = Object.assign(mk(), { label: lab }); cats.set(kk, t); }
+        add(t);
+      }
     }
-    if (pooled) {
-      agg.sum += local.sum; agg.cnt += local.cnt; agg.count += local.count;
-      local.set.forEach((v) => agg.set.add(v));
-    } else {
-      agg.sum += local.sum; agg.cnt += local.cnt; agg.count += local.count; agg.perSrc += local.set.size;
-    }
+    agg.sum += local.sum; agg.cnt += local.cnt; agg.count += local.count;
+    if (pooled) local.set.forEach((x) => agg.set.add(x)); else agg.perSrc += local.set.size;
   }
   let value, rows;
   if (how === "Jumlah") { value = agg.sum; rows = agg.cnt; }
   else if (how === "Rata-rata") { value = agg.cnt ? agg.sum / agg.cnt : null; rows = agg.cnt; }
   else if (how === "Hitung baris") { value = agg.count; rows = agg.count; }
   else { value = pooled ? agg.set.size : agg.perSrc; rows = value; }
-  return { value, rows, skipped: agg.skipped, baddate: agg.baddate, nodate: agg.nodate };
+  const pv = (t) => how === "Jumlah" ? t.sum : how === "Rata-rata" ? (t.cnt ? t.sum / t.cnt : null) : how === "Hitung baris" ? t.count : t.set.size;
+  const out = { value, rows, skipped: agg.skipped, baddate: agg.baddate, nodate: agg.nodate };
+  if (mon) out.series = { type: "bulan", labels: ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"], values: mon.map(pv) };
+  if (cats) {
+    const arr = [...cats.values()].map((t) => ({ label: t.label, v: pv(t) })).filter((t) => t.v != null).sort((p, q) => q.v - p.v);
+    out.series = { type: "kat", labels: arr.slice(0, 8).map((t) => t.label), values: arr.slice(0, 8).map((t) => t.v), more: Math.max(0, arr.length - 8) };
+  }
+  return out;
 }
 
 async function computeKpis(env, body, a) {
@@ -366,7 +397,7 @@ const deptOfKey = (key) => String(key).split("|")[0];
 
 function filterState(st, a) {
   if (!st || isSuper(a)) return st;
-  const out = { v: st.v || 1, conns: [], kcfg: {}, mcfg: {}, xd: {}, xm: {} };
+  const out = { v: st.v || 1, mig: st.mig, conns: [], kcfg: {}, mcfg: {}, xd: {}, xm: {} };
   out.conns = (st.conns || []).filter((c) => deptAllowed(a, c.dept));
   for (const k in st.kcfg || {}) if (deptAllowed(a, deptOfKey(k))) out.kcfg[k] = st.kcfg[k];
   for (const k in st.mcfg || {}) if (deptAllowed(a, deptOfKey(k))) out.mcfg[k] = st.mcfg[k];
@@ -377,7 +408,7 @@ function filterState(st, a) {
 function mergeState(ex, sub, a) {
   ex = ex || { conns: [], kcfg: {}, mcfg: {}, xd: {}, xm: {} };
   const pd = (k) => deptAllowed(a, k);
-  const out = { v: 1, conns: [], kcfg: {}, mcfg: {}, xd: Object.assign({}, ex.xd || {}), xm: {} };
+  const out = { v: 1, mig: Math.max(ex.mig || 0, sub.mig || 0), conns: [], kcfg: {}, mcfg: {}, xd: Object.assign({}, ex.xd || {}), xm: {} };
   out.conns = (ex.conns || []).filter((c) => !pd(c.dept)).concat((sub.conns || []).filter((c) => pd(c.dept)));
   for (const k in ex.kcfg || {}) if (!pd(deptOfKey(k))) out.kcfg[k] = ex.kcfg[k];
   for (const k in sub.kcfg || {}) if (pd(deptOfKey(k))) out.kcfg[k] = sub.kcfg[k];
@@ -394,7 +425,7 @@ function specsFromState(st, a) {
   for (const key in st.kcfg || {}) {
     if (!deptAllowed(a, deptOfKey(key))) continue;
     const c = st.kcfg[key];
-    out.push({ key, how: c.how, merge: c.merge,
+    out.push({ key, how: c.how, merge: c.merge, view: c.view, cat: c.cat,
       srcs: (c.srcs || []).filter((x) => by[x.cu]).map((x) => ({ id: by[x.cu].id, tab: by[x.cu].tab, col: x.col, fc: x.fc, fv: x.fv, dc: x.dc })) });
   }
   return out;
