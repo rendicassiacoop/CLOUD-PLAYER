@@ -165,7 +165,11 @@ function parseDate(v) {
   let m;
   if ((m = v.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/))) return { y: +m[3], mo: +m[2] - 1 };
   if ((m = v.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/))) return { y: +m[1], mo: +m[2] - 1 };
-  if ((m = v.match(/(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})/)) && MONTHS[m[2].toLowerCase()] !== undefined) return { y: +m[3], mo: MONTHS[m[2].toLowerCase()] };
+  if ((m = v.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2})$/))) return { y: 2000 + Number(m[3]), mo: +m[2] - 1 };
+  if ((m = v.match(/(\d{1,2})[\/\-.\s]([A-Za-z]{3,})[\/\-.\s,]*(\d{2,4})/)) && MONTHS[m[2].toLowerCase()] !== undefined) {
+    const y = Number(m[3]);
+    return { y: y < 100 ? 2000 + y : y, mo: MONTHS[m[2].toLowerCase()] };
+  }
   if ((m = v.match(/^([A-Za-z]+)\s+(\d{4})/)) && MONTHS[m[1].toLowerCase()] !== undefined) return { y: +m[2], mo: MONTHS[m[1].toLowerCase()] };
   return null;
 }
@@ -203,7 +207,7 @@ async function computeSpec(env, spec, period) {
   const how = spec.how, pooled = !(spec.merge === "Jumlahkan hasil tiap sumber" && how !== "Rata-rata");
   const useDate = period && Number.isInteger(period.y) && period.y > 0;
   const months = (period && Array.isArray(period.months)) ? period.months : [];
-  const agg = { sum: 0, cnt: 0, count: 0, set: new Set(), skipped: 0, nodate: false, perSrc: 0 };
+  const agg = { sum: 0, cnt: 0, count: 0, set: new Set(), skipped: 0, baddate: 0, nodate: false, perSrc: 0 };
   if (!Array.isArray(spec.srcs) || !spec.srcs.length) throw new ApiError(400, "Belum ada sumber.");
   for (const src of spec.srcs) {
     const col = src.col && src.col !== "semua baris" ? src.col : "";
@@ -219,7 +223,8 @@ async function computeSpec(env, spec, period) {
       if (hasF && norm(F[i]) !== fv) continue;
       if (src.dc && useDate) {
         const d = parseDate(D[i]);
-        if (!d || d.y !== period.y) continue;
+        if (!d) { if (norm(D[i])) agg.baddate++; continue; }
+        if (d.y !== period.y) continue;
         if (months.length && months.indexOf(d.mo) < 0) continue;
       }
       if (how === "Hitung baris") { if (!col || norm(C[i])) local.count++; }
@@ -238,7 +243,7 @@ async function computeSpec(env, spec, period) {
   else if (how === "Rata-rata") { value = agg.cnt ? agg.sum / agg.cnt : null; rows = agg.cnt; }
   else if (how === "Hitung baris") { value = agg.count; rows = agg.count; }
   else { value = pooled ? agg.set.size : agg.perSrc; rows = value; }
-  return { value, rows, skipped: agg.skipped, nodate: agg.nodate };
+  return { value, rows, skipped: agg.skipped, baddate: agg.baddate, nodate: agg.nodate };
 }
 
 async function computeKpis(env, body, a) {
