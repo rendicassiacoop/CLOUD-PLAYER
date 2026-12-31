@@ -204,14 +204,15 @@ async function loadCols(env, idRaw, tab, names) {
 }
 
 async function computeSpec(env, spec, period) {
-  const how = spec.how, pooled = !(spec.merge === "Jumlahkan hasil tiap sumber" && how !== "Rata-rata");
-  const view = (spec.view === "bar" || spec.view === "line") ? "bulan" : spec.view === "kat" ? "kat" : "";
+  const view = (spec.view === "bar" || spec.view === "line") ? "bulan" : spec.view === "kat" ? "kat" : spec.view === "list" ? "list" : "";
+  const how = view === "list" ? "Hitung nilai unik" : spec.how, pooled = !(spec.merge === "Jumlahkan hasil tiap sumber" && how !== "Rata-rata");
   const useDate = period && Number.isInteger(period.y) && period.y > 0;
   const months = (period && Array.isArray(period.months)) ? period.months : [];
   const agg = { sum: 0, cnt: 0, count: 0, set: new Set(), skipped: 0, baddate: 0, nodate: false, perSrc: 0 };
   const mk = () => ({ sum: 0, cnt: 0, count: 0, set: new Set() });
   const mon = view === "bulan" ? Array.from({ length: 12 }, mk) : null;
   const cats = view === "kat" ? new Map() : null;
+  const lst = view === "list" ? new Map() : null;
   const catCol = view === "kat" ? String(spec.cat || "").trim() : "";
   if (view === "kat" && !catCol) throw new ApiError(400, "Kolom kategori untuk grafik belum diisi.");
   if (!Array.isArray(spec.srcs) || !spec.srcs.length) throw new ApiError(400, "Belum ada sumber.");
@@ -245,6 +246,11 @@ async function computeSpec(env, spec, period) {
         x = parseNum(C[i]);
         if (x === null) { if (forHead && norm(C[i])) agg.skipped++; continue; }
       }
+      if (lst && forHead && v) {
+        let t = lst.get(v);
+        if (!t) { t = { label: String(C[i]).trim(), count: 0 }; lst.set(v, t); }
+        t.count++;
+      }
       const add = (t) => {
         if (how === "Hitung baris") { if (ok) t.count++; }
         else if (how === "Hitung nilai unik") { if (v) t.set.add(v); }
@@ -273,6 +279,10 @@ async function computeSpec(env, spec, period) {
   if (cats) {
     const arr = [...cats.values()].map((t) => ({ label: t.label, v: pv(t) })).filter((t) => t.v != null).sort((p, q) => q.v - p.v);
     out.series = { type: "kat", labels: arr.slice(0, 8).map((t) => t.label), values: arr.slice(0, 8).map((t) => t.v), more: Math.max(0, arr.length - 8) };
+  }
+  if (lst) {
+    const arr = [...lst.values()].sort((p, q) => q.count - p.count || p.label.localeCompare(q.label));
+    out.series = { type: "daftar", labels: arr.slice(0, 10).map((t) => t.label), values: arr.slice(0, 10).map((t) => t.count), more: Math.max(0, arr.length - 10) };
   }
   return out;
 }
